@@ -1,0 +1,3 @@
+{"question": "How many vacation days do employees get per year?", "expected_source": "hr/leave.md", "must_contain": ["30"]}
+{"question": "How often must I change my laptop password?", "expected_source": "it.txt", "must_contain": ["90"]}
+{"question": "What is the CEO's favourite colour?", "expected_source": null}

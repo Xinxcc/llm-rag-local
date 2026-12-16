@@ -1,0 +1,66 @@
+name: deploy
+
+# Builds the image in ACR, rolls out a new Container Apps revision, then smoke-tests and evaluates it.
+# Azure login uses OpenID Connect (federated credential): no Azure secret is stored in GitHub.
+# Repository variables:  AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, RG, ACR, APP
+# Repository secret:     RAG_API_KEY (the x-api-key of the deployed API)
+
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "eval/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: unit tests
+        working-directory: backend
+        run: pip install -r requirements-dev.txt && python -m pytest -q
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: build image in ACR
+        run: az acr build -r "${{ vars.ACR }}" -t "rag-api:${{ github.sha }}" ./backend
+
+      - name: roll out new revision
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt
+          az containerapp update -n "${{ vars.APP }}" -g "${{ vars.RG }}" \
+            --image "${{ vars.ACR }}.azurecr.io/rag-api:${{ github.sha }}" \
+            --revision-suffix "g${GITHUB_SHA::7}"
+          echo "URL=https://$(az containerapp show -n "${{ vars.APP }}" -g "${{ vars.RG }}" --query properties.configuration.ingress.fqdn -o tsv)" >> "$GITHUB_ENV"
+
+      - name: smoke test
+        run: |
+          for i in $(seq 1 20); do curl -fsS "$URL/ready" && break || sleep 6; done
+          curl -fsS "$URL/ready"
+
+      - name: evaluate
+        if: hashFiles('eval/questions.jsonl') != ''
+        env:
+          RAG_API_KEY: ${{ secrets.RAG_API_KEY }}
+        run: python eval/run_eval.py --url "$URL" --questions eval/questions.jsonl --min-hit-rate 0.7 --out eval-report.md
+
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('eval-report.md') != ''
+        with:
+          name: eval-report
+          path: eval-report.md

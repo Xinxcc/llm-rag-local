@@ -31,3 +31,6 @@ Thumbs.db
 
 # Unrelated scratch script (not part of this project)
 checkblock.py
+
+# Evaluation output
+eval-report.md
